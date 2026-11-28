@@ -56,8 +56,8 @@ fornax server -m qwen3-4b -m qwen3-embedding-0.6b --engine jitllm
 [OpenAI-compatible API](/docs/guides/openai-server/). `FornaxServer.builder().languageEngine(LanguageEngine.JITLLM)`
 does the same from Java. Every other kind of model the server runs (speech, images and so on) stays on its own engine.
 
-A reasoning model's thinking comes back as `reasoning_content`, as from llama.cpp, and `enable_thinking: false` turns
-it off for a model whose template allows that (Qwen3).
+A reasoning model's thinking comes back as `reasoning_content`, as from llama.cpp, and `enable_thinking: false` (or
+`chat_template_kwargs: {"enable_thinking": false}`) turns it off for a model whose template allows that (Qwen3).
 
 ## What it doesn't cover
 
@@ -71,7 +71,8 @@ jitllm runs text in and text out. These stay with llama.cpp, and the server answ
 - `--parallel` above 1: a jitllm model answers one request at a time
 - `--gpu-layers`: jitllm runs every layer on the GPU
 
-It samples with temperature and top-p: `min_p` and `top_k` are ignored.
+It samples with temperature and top-p: `min_p` and `top_k` are ignored, as are `reasoning_effort` and any
+`chat_template_kwargs` but `enable_thinking`. From Java, a `Message` with images or audio is refused.
 
 An embedding model's context is at most 2048 tokens (less if `--ctx` is smaller). jitllm reserves its memory for the
 whole context when the model loads, so it can't grow to fit a long text as llama.cpp does; a text longer than the

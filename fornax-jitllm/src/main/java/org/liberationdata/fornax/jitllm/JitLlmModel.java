@@ -26,7 +26,7 @@ import java.util.function.Consumer;
  * {@link Message}s and {@link Options} as {@code LlamaModel} and gives the same {@link Result}, so code written for
  * one runs on the other: {@code chat}, {@code chatJson} (what fornax-server serves), {@code embed} and
  * {@code embeddings}, streaming, the async methods and {@code cancel}. jitllm samples with temperature and top-p
- * only: {@link Options#minP()} is ignored. Images, tools, JSON-schema constrained output and reranking stay with
+ * only: {@link Options#minP()} is ignored. Images, audio, tools, JSON-schema constrained output and reranking stay with
  * {@code LlamaModel}.
  *
  * <p>jitllm needs a TornadoVM SDK ({@code TORNADOVM_HOME}) and the JVM options it lists. When this JVM was started
@@ -34,7 +34,9 @@ import java.util.function.Consumer;
  * {@code -Dtornado.tvm.maxbytecodesize=65536} (or more), the model loads in-process. Otherwise (a plain {@code java}
  * or {@code ./gradlew run}) it loads in a
  * {@link Worker}, a child JVM started with TornadoVM's options (see {@link TornadoJvm}), behind this same API; so does
- * every JitLlmModel with {@code -Dfornax.isolation=process}.
+ * every JitLlmModel with {@code -Dfornax.isolation=process}. A crash there (in the GPU driver, say) fails the call in
+ * flight with a {@link org.liberationdata.fornax.WorkerCrashedException} instead of killing this JVM, and the next call
+ * restarts the worker and loads the model again.
  *
  * <p>The model's path can be a file, an {@code org/name:TAG} reference or a catalogue alias, as for
  * {@code LlamaModel}: it is downloaded into the Hugging Face cache on first use.
@@ -151,11 +153,20 @@ public final class JitLlmModel implements AutoCloseable {
 
     // ---- chat ----
 
+    /**
+     * Refuses messages with images or audio, which jitllm has no encoder for: they would otherwise be dropped (a
+     * worker gets only the roles and text), and the model would answer as if they weren't there.
+     */
+    static void requireText(List<Message> messages) {
+        if (messages.stream().anyMatch(m -> !m.images().isEmpty() || !m.audio().isEmpty()))
+            throw new UnsupportedOperationException("jitllm runs language models only: use LlamaModel for images and audio");
+    }
+
     public Result chat(List<Message> messages, Options o) { return chat(messages, o, null); }
 
     /**
      * Formats the messages with the model's chat template and generates. onPiece (optional) streams text as it is
-     * produced. Messages with images are refused: jitllm runs language models only.
+     * produced. Messages with images or audio are refused: jitllm runs language models only.
      */
     public Result chat(List<Message> messages, Options o, Consumer<String> onPiece) {
         return thread.run(c -> chatOn(c, messages, o, onPiece));
@@ -175,8 +186,7 @@ public final class JitLlmModel implements AutoCloseable {
 
     Result chatOn(Call call, List<Message> messages, Options o, Consumer<String> onPiece) {
         requireMode(Mode.CHAT, "chat");
-        if (messages.stream().anyMatch(m -> !m.images().isEmpty()))
-            throw new UnsupportedOperationException("jitllm runs language models only: use LlamaModel for images");
+        requireText(messages);
         if (remote != null)
             return JitLlmService.decodeResult(remote(call, "chat", JitLlmService.chatArgs(messages, o, onPiece != null), onPiece));
         return local.chat(call, ChatJson.Request.of(messages, o), onPiece).result();
@@ -184,7 +194,8 @@ public final class JitLlmModel implements AutoCloseable {
 
     /**
      * OpenAI-style chat, as {@code LlamaModel.chatJson}: the request's {@code messages}, {@code max_tokens} (or
-     * {@code max_completion_tokens}), {@code temperature}, {@code top_p}, {@code seed} and {@code stop}; the response
+     * {@code max_completion_tokens}), {@code temperature}, {@code top_p}, {@code seed}, {@code stop} and
+     * {@code enable_thinking} (or {@code chat_template_kwargs}' {@code enable_thinking}); the response
      * <pre>
      * {"message": {"role": "assistant", "content": "...", "reasoning_content": "..."},
      *  "finish_reason": "stop|length", "usage": {"prompt_tokens": n, "completion_tokens": n}}

@@ -45,6 +45,21 @@ class ChatJsonTest {
         assertEquals(Integer.MAX_VALUE, ChatJson.parse("{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], \"max_tokens\": 1e12}").maxTokens());
     }
 
+    /** max_tokens 0 or less is no limit but the context, as LlamaModel.chatJson (and Request.of for Options) has it. */
+    @Test void noMaxTokensLimitAtZeroOrLess() {
+        for (String max : List.of("0", "-1"))
+            assertEquals(Integer.MAX_VALUE, ChatJson.parse("{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], \"max_tokens\": "
+                    + max + "}").maxTokens(), max);
+    }
+
+    /** chat_template_kwargs' enable_thinking turns thinking off too, as for LlamaModel; the request's own wins. */
+    @Test void readsThinkingFromTheTemplateKwargs() {
+        String hi = "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], ";
+        assertEquals(false, ChatJson.parse(hi + "\"chat_template_kwargs\": {\"enable_thinking\": false}}").thinking());
+        assertEquals(true, ChatJson.parse(hi + "\"enable_thinking\": true, \"chat_template_kwargs\": {\"enable_thinking\": false}}").thinking());
+        assertNull(ChatJson.parse(hi + "\"chat_template_kwargs\": {\"other\": 1}, \"reasoning_effort\": \"low\"}").thinking());
+    }
+
     @Test void toolsThatMayNotBeCalledAreIgnored() {
         ChatJson.Request r = ChatJson.parse("{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], "
                 + "\"tools\": [{\"type\": \"function\"}], \"tool_choice\": \"none\"}");
@@ -55,6 +70,10 @@ class ChatJsonTest {
         for (String req : List.of(
                 "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], \"tools\": [{\"type\": \"function\"}]}",
                 "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], \"json_schema\": {\"type\": \"object\"}}",
+                "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], \"grammar\": \"root ::= x\"}",
+                "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], \"response_format\": {\"type\": \"json_object\"}}",
+                "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], \"stop\": 5}",
+                "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], \"temperature\": \"hot\"}",
                 "{\"messages\": [{\"role\": \"user\", \"content\": [{\"type\": \"image_url\"}]}]}",
                 "{\"messages\": []}",
                 "not json")) {
@@ -121,6 +140,48 @@ class ChatJsonTest {
             assertTrue(e.getMessage().contains("(rc=7): "), e.getMessage());
         }
         assertEquals("developer", ChatJson.parse("{\"messages\": [{\"role\": \"developer\", \"content\": \"x\"}]}").messages().get(0).role());
+    }
+
+    /**
+     * jitllm cuts its reply at a stop sequence only once the reply is complete: a stream stops at the first one,
+     * with none of it shown, and ends the generation there.
+     */
+    @Test void aStopSequenceEndsTheStreamAndTheGeneration() {
+        List<String> out = new ArrayList<>();
+        int[] stopped = {0};
+        var s = new ChatJson.Stops(List.of("\n\n", "END"), out::add, () -> stopped[0]++);
+        for (String p : List.of("Hel", "lo\n", "\nWorld", "more")) s.accept(p);
+        s.finish();
+        assertEquals("Hello", String.join("", out), "nothing from the stop on, nor what could have started one");
+        assertEquals(1, stopped[0]);
+
+        out.clear();
+        var none = new ChatJson.Stops(List.of("END"), out::add, () -> stopped[0]++);
+        for (String p : List.of("abcE", "N", "x")) none.accept(p);
+        none.finish();
+        assertEquals("abcENx", String.join("", out), "held back only while it could be a stop");
+        assertEquals(1, stopped[0]);
+
+        var silent = new ChatJson.Stops(List.of("END"), null, () -> stopped[0]++);   // not streamed: still stops
+        silent.accept("the END");
+        assertEquals(2, stopped[0]);
+    }
+
+    /** Of two stops in one piece the earlier ends it; what is held back never ends in half a surrogate pair. */
+    @Test void stopsCutAtTheEarliestAndKeepSurrogatePairsWhole() {
+        List<String> out = new ArrayList<>();
+        var both = new ChatJson.Stops(List.of("\n\n", "END"), out::add, () -> {});
+        both.accept("aEND\n\nb");
+        both.finish();
+        assertEquals(List.of("a"), out);
+
+        out.clear();
+        var pair = new ChatJson.Stops(List.of("END"), out::add, () -> {});
+        pair.accept("😀x");   // an emoji, then x: holding 2 would let out its high surrogate alone
+        assertEquals(List.of(), out, "the high surrogate waits with its low one");
+        pair.accept("y");
+        pair.finish();
+        assertEquals(List.of("😀", "xy"), out);
     }
 
     private static String streamed(boolean opensInside, String... pieces) {

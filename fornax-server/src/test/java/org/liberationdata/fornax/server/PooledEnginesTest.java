@@ -147,6 +147,20 @@ class PooledEnginesTest {
                 .parallel(4).contextSize(0).build());
         assertTrue(e.getMessage().contains("contextSize"), e.getMessage());
         assertEquals(before, reapers.getAsLong(), "no model pool left behind");
+        // jitllm: --parallel, and a missing TornadoVM SDK, are refused there too
+        e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).hub(hub()).log(s -> {})
+                .parallel(4).contextSize(2048).languageEngine(FornaxServer.LanguageEngine.JITLLM).build());
+        assertTrue(e.getMessage().contains("jitllm"), e.getMessage());
+        String sdk = System.getProperty("fornax.tornadovm.home");
+        System.setProperty("fornax.tornadovm.home", dir.resolve("no-sdk").toString());
+        try {
+            var noSdk = assertThrows(IllegalStateException.class, () -> FornaxServer.builder().port(0).hub(hub()).log(s -> {})
+                    .languageEngine(FornaxServer.LanguageEngine.JITLLM).build());
+            assertTrue(noSdk.getMessage().contains("has no tornado-argfile"), noSdk.getMessage());
+        } finally {
+            if (sdk == null) System.clearProperty("fornax.tornadovm.home"); else System.setProperty("fornax.tornadovm.home", sdk);
+        }
+        assertEquals(before, reapers.getAsLong(), "no model pool left behind");
     }
 
     PooledEngines jitllm(boolean allowDownloads, String... models) {

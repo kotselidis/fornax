@@ -276,6 +276,18 @@ class CommandsTest {
         e = assertThrows(Main.Failure.class, () -> Server.run(args(Set.of("model", "port"), "--model", "qwen3-4b", "--model",
                 "ace-step-turbo", "--port", "0"), hub, System.out, System.err));
         assertTrue(e.getMessage().contains("ace-step-turbo is a song model"), e.getMessage());
+        // jitllm doesn't run vision models: one is refused before it is downloaded (here offline: a fetch would fail)
+        Path sdk = Files.createDirectories(tmp.resolve("sdk"));
+        Files.writeString(sdk.resolve("tornado-argfile"), "-server\n");
+        String before = System.getProperty("fornax.tornadovm.home");
+        System.setProperty("fornax.tornadovm.home", sdk.toString());
+        try {
+            e = assertThrows(Main.Failure.class, () -> Server.run(args(Set.of("model", "port", "engine"), "--model",
+                    "qwen3-vl-4b", "--engine", "jitllm", "--port", "0"), hub, System.out, System.err));
+            assertTrue(e.getMessage().contains("qwen3-vl-4b is a vision model"), e.getMessage());
+        } finally {
+            if (before == null) System.clearProperty("fornax.tornadovm.home"); else System.setProperty("fornax.tornadovm.home", before);
+        }
     }
 
     @Test

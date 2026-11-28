@@ -1,7 +1,9 @@
 package org.liberationdata.fornax.jitllm;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.Wire;
+import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.LlamaModel.Embeddings;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
@@ -10,6 +12,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JitLlmServiceTest {
@@ -34,5 +37,16 @@ class JitLlmServiceTest {
         assertEquals(List.of(Message.user("hi")), JitLlmService.messages(in));
         assertEquals(o, JitLlmService.options(in));
         assertTrue(in.bool());   // stream
+    }
+
+    /** A message's images or audio are refused, not dropped on the way to the worker (which gets only text). */
+    @Test void imagesAndAudioAreRefusedNotDropped() {
+        JitLlmModel.requireText(List.of(Message.system("Be brief."), Message.user("hi")));
+        var image = Message.user("What colour?", new LlamaModel.Image(1, 1, new byte[3]));
+        var audio = Message.user("Transcribe it", Audio.ofMono(new float[16], 16000));
+        for (Message m : List.of(image, audio)) {
+            var e = assertThrows(UnsupportedOperationException.class, () -> JitLlmModel.requireText(List.of(m)));
+            assertTrue(e.getMessage().contains("use LlamaModel"), e.getMessage());
+        }
     }
 }

@@ -81,6 +81,9 @@ final class Engine implements AutoCloseable {
             if (call.stopRequested()) token.cancel();   // a cancel that came before the call started
             GenerationSession s = session(r.thinking());
             s.reset();
+            // jitllm cuts the text at a stop sequence once the reply is complete; this ends the generation there
+            ChatJson.Stops stops = r.stop().isEmpty() ? null : new ChatJson.Stops(r.stop(), onPiece, token::cancel);
+            Consumer<String> sink = stops != null ? stops : onPiece;
             GenerationRequest.Builder b = GenerationRequest.builder()
                     .messages(messages(r.messages()))
                     .maxNewTokens(Math.min(r.maxTokens(), contextLength))
@@ -88,7 +91,7 @@ final class Engine implements AutoCloseable {
                     .cancellation(token)
                     .onToken(piece -> {
                         if (call.stopRequested()) token.cancel();
-                        if (onPiece != null && !piece.isEmpty()) onPiece.accept(piece);
+                        if (sink != null && !piece.isEmpty()) sink.accept(piece);
                     });
             if (r.topP() > 0f && r.topP() <= 1f) b.topP(r.topP());
             if (r.seed() >= 0) b.seed(r.seed());
@@ -96,6 +99,7 @@ final class Engine implements AutoCloseable {
             GenerationResult g;
             try { g = s.generate(b.build()); }
             catch (RuntimeException e) { throw outOfMemory(e); }
+            if (stops != null) stops.finish();
             if (g.finishReason() == FinishReason.CONTEXT_FULL && g.generatedTokens() == 0 && !token.isCancelled())
                 throw new IllegalStateException("jitllm (rc=2): the prompt is " + g.promptTokens()
                         + " tokens, more than the context holds (" + contextLength + " tokens)");

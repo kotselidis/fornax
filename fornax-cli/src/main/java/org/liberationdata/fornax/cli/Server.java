@@ -101,6 +101,10 @@ final class Server {
             if (set.isPresent() && (set.get().kind() == Kind.SONG || set.get().kind() == Kind.VIDEO))
                 throw new Main.Failure(set.get().id() + " is " + Models.aKind(set.get().kind()) + "; fornax server serves chat, "
                         + "vision, embedding, image, speech and speech-to-text models");
+            // else it would be downloaded first, and only then refused as the server warms it
+            if (set.isPresent() && set.get().kind() == Kind.VISION && engine == FornaxServer.LanguageEngine.JITLLM)
+                throw new Main.Failure(set.get().id() + " is a vision model, which --engine jitllm doesn't run; vision "
+                        + "models run on llama.cpp");
             b.model(spec);
         }
         boolean loopback;

@@ -56,8 +56,10 @@ final class ChatJson {
 
     /**
      * An OpenAI chat completions request's messages and sampling, as fornax-server passes it on; what jitllm can't do
-     * is refused. {@code min_p} and {@code top_k} are ignored: jitllm samples with temperature and top-p only. Without
-     * {@code max_tokens} a reply runs to the end of its turn or a full context, as with llama.cpp.
+     * is refused. {@code min_p} and {@code top_k} are ignored: jitllm samples with temperature and top-p only. Of
+     * {@code chat_template_kwargs} only {@code enable_thinking} is read (the request's own {@code enable_thinking}
+     * wins); its other variables and {@code reasoning_effort} are ignored. Without
+     * {@code max_tokens} (or with 0 or less) a reply runs to the end of its turn or a full context, as with llama.cpp.
      */
     static Request parse(String json) {
         Object doc;
@@ -83,9 +85,10 @@ final class ChatJson {
             messages.add(new Message(role, content(m.get("content"))));
         }
         Object max = req.get("max_completion_tokens") != null ? req.get("max_completion_tokens") : req.get("max_tokens");
-        Object thinking = req.get("enable_thinking");
+        Object thinking = req.get("enable_thinking");   // the request's own wins, as LlamaModel.chatJson has it
+        if (thinking == null) thinking = Json.get(req.get("chat_template_kwargs"), "enable_thinking");
         return new Request(messages,
-                max == null ? Integer.MAX_VALUE : clamp(number(max, "max_tokens")),
+                max == null ? Integer.MAX_VALUE : clamp(number(max, "max_tokens")),   // 0 or less: none, as llama.cpp
                 req.get("temperature") == null ? Options.DEFAULT.temperature() : number(req.get("temperature"), "temperature").floatValue(),
                 req.get("top_p") == null ? 0f : number(req.get("top_p"), "top_p").floatValue(),
                 req.get("seed") == null ? -1 : number(req.get("seed"), "seed").longValue(),
@@ -198,6 +201,62 @@ final class ChatJson {
         }
     }
 
+    /**
+     * A request's {@code stop} sequences on the reply as it is generated. jitllm cuts its text at the first one only
+     * once the reply is complete, so without this the generation would run on past it and the stream would show what
+     * follows. Text passes on (to {@code out}, if any) held back only as far as it could be the start of a stop
+     * sequence; at the first one, {@code stop} ends the generation and nothing more passes. As fornax-server's
+     * {@code Stops}.
+     */
+    static final class Stops implements Consumer<String> {
+        private final List<String> stops;
+        private final int hold;   // the longest stop, less one: what may be the start of one
+        private final Consumer<String> out;
+        private final Runnable stop;
+        private final StringBuilder pending = new StringBuilder();
+        private boolean stopped;
+
+        Stops(List<String> stops, Consumer<String> out, Runnable stop) {
+            this.stops = stops.stream().filter(s -> !s.isEmpty()).toList();
+            this.hold = this.stops.stream().mapToInt(String::length).max().orElse(1) - 1;
+            this.out = out;
+            this.stop = stop;
+        }
+
+        @Override public void accept(String piece) {
+            if (stopped) return;
+            pending.append(piece);
+            int at = -1;
+            for (String s : stops) {
+                int i = pending.indexOf(s);
+                if (i >= 0 && (at < 0 || i < at)) at = i;
+            }
+            if (at >= 0) {
+                emit(pending.substring(0, at));
+                pending.setLength(0);
+                stopped = true;
+                stop.run();
+                return;
+            }
+            int safe = pending.length() - hold;
+            if (safe > 0 && Character.isHighSurrogate(pending.charAt(safe - 1))) safe--;   // never split a pair
+            if (safe > 0) {
+                emit(pending.substring(0, safe));
+                pending.delete(0, safe);
+            }
+        }
+
+        /** The reply is complete: what was held back goes out, unless a stop sequence was reached. */
+        void finish() {
+            if (!stopped) emit(pending.toString());
+            pending.setLength(0);
+        }
+
+        private void emit(String s) {
+            if (out != null && !s.isEmpty()) out.accept(s);
+        }
+    }
+
     /** A message's content: a string, or OpenAI's array of parts, of which only text is taken. */
     private static String content(Object c) {
         if (c == null) return "";
@@ -226,10 +285,10 @@ final class ChatJson {
         throw badRequest("stop must be a string or an array of strings");
     }
 
-    /** A token count from JSON: a huge one is no limit at all rather than one that wraps around. */
+    /** A token count from JSON: a huge one, or 0 or less, is no limit at all rather than one that wraps around. */
     private static int clamp(Number n) {
         double d = n.doubleValue();
-        return d >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) d;
+        return d >= Integer.MAX_VALUE || d < 1 ? Integer.MAX_VALUE : (int) d;
     }
 
     private static Number number(Object v, String name) {

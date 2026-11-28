@@ -212,7 +212,7 @@ Early. Everything below runs from Java on Linux with an AMD Radeon 8060S (Ryzen 
 
 | Model | Result |
 |---|---|
-| Qwen3 4B Instruct (Q4_K_M) | ~75 tokens/s, streamed through a Java callback: as fast as llama.cpp's own `llama-bench` |
+| Qwen3 4B Instruct (Q4_K_M) | ~70 tokens/s, streamed through a Java callback: within 3% of llama.cpp's own `llama-bench` |
 | Qwen3-Embedding 0.6B (Q8_0) | ~420 embeddings/s (20-token passages, 256 to a batch), matching `llama-embedding`'s vectors (cosine 1.000000) |
 | Qwen3-VL 4B Instruct (Q4_K_M) | a 1000×1300 invoice to schema-checked JSON (vendor, date, 4 line items, totals) in ~6 s; images read in 0.4 to 1.6 s, then ~60 tokens/s |
 | PaddleOCR-VL 1.6 (0.9B) | the same invoice's text (prompt "OCR:") in ~1.5 s, ~200 tokens/s |
@@ -229,10 +229,9 @@ Early. Everything below runs from Java on Linux with an AMD Radeon 8060S (Ryzen 
 the command behind every figure.
 
 The build script also knows the **ROCm (HIP)**, **CUDA** and **Metal** backends of the underlying engines. HIP passes
-the test suite on the same machine (one rerank score drifts,
-[#80](https://github.com/liberation-data/fornax/issues/80)) and has run LTX-2.5 video there (about 2.7× faster per
+the test suite on the same machine every night and has run LTX-2.5 video there (about 2.7× faster per
 step than Vulkan, and the way to render long clips; see
-[engine notes](docs/engine-notes.md)), and Metal passes the test suite on an Apple M2 Max with 32 GB (macOS 27.2: chat, vision, embeddings and reranking, speech,
+[engine notes](docs/engine-notes.md)), and Metal passes it every night on an Apple M2 Max with 32 GB (macOS 27.2: chat, vision, embeddings and reranking, speech,
 transcription, stem separation, FLUX.2 [klein] images and upscaling, isolated workers and Dispatch; songs and video
 haven't been run on a Mac yet). Intel Macs aren't supported. CUDA hasn't been tested yet. The Java code is the same for every backend: you pick one when you
 build the native libraries. Reports and fixes welcome.
@@ -287,7 +286,8 @@ to that schema.
 Loaded with an mmproj GGUF, a `LlamaModel` is a vision language model, through llama.cpp's `mtmd` (as `llama-mtmd-cli`
 and `llama-server --mmproj` run them): `Message.user(text, images...)` with `Image.of(BufferedImage)`,
 `Image.read(Path)` or `Image.decode(bytes)`; `chat`, `chatJson` and `extract` (a reply constrained to a JSON schema)
-all take images. `LlamaModel.Weights` names the models Fornax has been tried with.
+all take images. An mmproj with an audio encoder takes `Audio` the same way (`Message.user(text, audio...)`), which
+runs speech recognition models such as Qwen3-ASR. `LlamaModel.Weights` names the models Fornax has been tried with.
 
 Loaded in `Mode.EMBED` or `Mode.RERANK`, a `LlamaModel` is an embedding model or a reranker, through llama.cpp's
 pooled embeddings output (as `llama-embedding` and `llama-server --embedding` / `--reranking` run them), for search
@@ -355,7 +355,7 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 
 The aliases are Fornax's model catalogue (`ModelCatalog`): `qwen3-0.6b`, `qwen3-4b`, `qwen3-vl-4b`, `paddleocr-vl`,
 `medgemma-4b`, `ocria-1`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`, `flux2-klein`,
-`qwen-image`, `qwen-image-edit`, `z-image-turbo`,
+`qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
 `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled` and `ltx-2.5-dev`.
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
 

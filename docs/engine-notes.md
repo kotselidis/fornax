@@ -64,11 +64,27 @@ surprises you.
   The patch is to be proposed upstream. HIP has no such timeout (ROCm work goes through KFD user queues, which is why
   ComfyUI never hit it) and was about 2.7× faster per LTX step than Vulkan on the 8060S (44 s against 119 s at
   672×448×313, after a slower first step), so it stays the better backend for long clips.
-- **Vulkan's long-clip output is wrong above about 37k refine tokens (#112).** With the chunking above, the two-stage
-  LTX recipe survives at 1344×896×313, but from 257 frames (38,808 refine tokens) on, the Vulkan output is haze and the
-  audio decorrelates; 241 frames (36,456) is clean. HIP with the same chunks forced on is bit-identical to HIP
-  unsplit, and the Vulkan draft stage alone is clean at 257 frames, so the fault is in Vulkan's refine pass at that
-  size (or the latent upscaler), not in the chunking arithmetic. Use HIP for long clips until #112 is fixed.
+- **Vulkan flash attention overflowed f16 on long video (#112).** With the chunking above, the two-stage LTX recipe
+  survived at 1344×896×313, but from 257 frames (38,808 refine tokens) the Vulkan output was haze and the audio
+  decorrelated, while 241 frames looked clean. HIP was right. ggml-vulkan's flash-attention shaders kept the
+  unnormalised sum of P·V in `O_TYPE`, which was f16 in the fp16 build even when F32 precision was asked for (that only
+  widened the scores and row sums). LTX's video-to-audio cross-attention has 268 audio queries over 38,808 video keys
+  and often spreads evenly over them, so the sum reaches about n_kv × |mean V| (up to 7e5 here) and overflows 65504 to
+  inf, which the shader clamps. From block 10 the audio stream blew up (std 15 → 2,773) and the audio-to-video attention
+  carried it into the picture. It depends on the data, not on a fixed size: the same node fails on its dumped inputs at
+  36,456 keys too. `native/patches/*/0004-vulkan-fa-f32-output-accumulator.patch` makes `O_TYPE` follow `ACC_TYPE` (f32
+  unless f16 accumulation is allowed) on the scalar, coopmat1 and coopmat2 paths, in every engine's ggml (all six
+  carried the f16 accumulator; in llama.cpp's newer coopmat1 the patch also stops packing PV tiles into f16 pairs).
+  After it a 257-frame Vulkan render matches HIP (PSNR 25.3 against 21.8 before, audio correlation 0.58 against 0.04).
+  On the 8060S the wider accumulator costs nothing measurable: a 97-frame two-stage render (672×448 → 1344×896) took
+  1,120.9 s against 1,118.3 s (refine steps 150.9 s against 150.5 s), and llama.cpp prompt processing on Qwen3-0.6B
+  (`llama-bench -fa 1`) ran at 8,065 against 8,082 tokens/s at 4k and 5,999 against 6,016 at 8k. Upstream
+  ggml-org/llama.cpp master still has the f16 accumulator (2026-11-28).
+
+  How it was found, for next time: the per-block CPU recompute from the GPU's own inputs was too noisy to tell (HIP
+  against the CPU differs as much), and the first checks only looked at the video stream. Feeding one backend's dumped
+  graph inputs to the other (HIP) and comparing the block outputs found block 10's audio at once, and a single-node CPU
+  check then named the `FLASH_ATTN_EXT`.
 - **HIP graphs overflow a JVM thread's stack.** ggml's HIP backend captures the graph as a HIP graph, and ROCm's
   `hip::Graph::ScheduleOneNode` recurses once per node. On a JVM thread (smaller stack than a CLI's 8 MB main
   thread) LTX segfaults in libamdhip64 during text encoding. `GGML_CUDA_DISABLE_GRAPHS=1` fixes it, and Fornax sets it by default (`-Dfornax.gpu.graphs=true` turns graphs back on).
@@ -125,6 +141,20 @@ surprises you.
   callback (AR tokens, NAR steps, VAE tiles), and its shim does the same.
 - **Decode in 512-frame VAE tiles.** The default 1024-frame tiles hung the GPU on battery (the same compute
   timeout). The shim defaults to 512 and reads `FORNAX_ACESTEP_VAE_CHUNK`.
+- **The LM's KV cache has to be zeroed between songs** (fornax#171). At the pin, `qw3lm_reset_kv` only rewinds
+  `kv_pos` and leaves the last song's K/V in the cache, reasoning that the attention window's padded tail is masked
+  with neg inf. Masked, it still reaches the result: the matrix-core flash attention paths (Vulkan with KHR_coopmat,
+  ROCm) round differently over a masked V of -0 than of +0. A lone `flash_attn_ext` with its masked V tail flipped
+  from +0 to -0 moved 12,502 of 262,144 outputs by one f32 ulp on Vulkan and 668 by up to 3.5e-4 on ROCm; the CPU,
+  and Vulkan with `GGML_VK_DISABLE_COOPMAT=1`, gave the same bits. Only the sign mattered: a masked V of -1 or -279
+  gave the same logits as -0, +1 or +279 the same as +0, and K didn't matter. The LM samples its codes, so a request
+  run twice on one loaded model gave two songs: from code 4 on Vulkan, code 0 on ROCm, with acestep.cpp's own
+  `ace-server --keep-loaded` exactly as in Fornax; clearing the cache between the two gave the first song back.
+  Patch `0005` zeroes a used set on reset: 1.15 GB per set for the 4B LM, about 72 ms per song on Vulkan (144
+  memsets, each its own submission) and 13 ms on ROCm, for a request that gives its metadata (one that has the LM
+  write it uses the sets twice, so twice that). `AceStepRepeatIT` generates a request twice and compares the
+  codes. Whether a request shows it depends on where the window's padding falls; the benchmark's request repeated on
+  HIP and Metal before the fix. Upstream master (973517b) still skips the rezero; not yet reported there.
 
 ## whisper.cpp (fornax-whisper)
 
@@ -257,3 +287,7 @@ surprises you.
   `{query}` and `{document}`; the shim fills it in and tokenizes it whole with special tokens parsed, as llama-server's
   `format_prompt_rerank` does. The score is the first class output, which for Qwen3 is the softmax probability of "yes".
   Embedding inputs, unlike llama-embedding's, aren't parsed for special tokens (they're the caller's data).
+- **Qwen3-Reranker 4B is a community GGUF.** Qwen publishes none, and many community conversions lack the classifier
+  head, so they score everything near 0 (llama.cpp #16407). `Voodisss/Qwen3-Reranker-4B-GGUF-llama_cpp` has it
+  (`qwen3.pooling_type = 4`, `cls.output.weight`, labels `yes`/`no`) and the 0.6B's `rerank` template, and its
+  scores match `llama-embedding`'s on the same file (`Reranker4BIT`).

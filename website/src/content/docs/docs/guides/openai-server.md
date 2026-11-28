@@ -71,7 +71,9 @@ tool-call format, with llama-server's templates and parsers. A request takes:
   `stream_options: {"include_usage": true}` adds the token counts in a last chunk
 - images, for a vision model (`qwen3-vl-4b`, `paddleocr-vl`, `medgemma-4b`, `ocria-1`): `image_url` content parts with a base64
   `data:` URI of a PNG, JPEG, GIF or BMP, up to 67 megapixels (8192 x 8192) in all a request; the server doesn't fetch URLs
-- `chat_template_kwargs: {"enable_thinking": false}` turns a reasoning model's thinking off
+- `chat_template_kwargs: {"enable_thinking": false}` turns a reasoning model's thinking off; its other keys go to the
+  chat template as variables, as llama-server passes them
+- `reasoning_effort` (`low`, `medium` or `high`) sets how long a model whose template takes it (gpt-oss) reasons
 
 A reasoning model's thinking comes back in `reasoning_content`, apart from `content`. When streaming, the content
 arrives as it is generated; the thinking and the tool calls (each call with its `index`) come at the end, before the finish reason. A tool
@@ -103,10 +105,10 @@ r = client.images.generate(model="flux2-klein", prompt="a brick kiln at dusk", s
 open("kiln.png", "wb").write(base64.b64decode(r.data[0].b64_json))
 ```
 
-`model` is an image alias (`flux2-klein`, `qwen-image`, `z-image-turbo`); `size` is `WIDTHxHEIGHT` in multiples of 16, up to 4096 a side and 4
+`model` is an image alias (`flux2-klein`, `qwen-image`, `z-image-turbo`, `ernie-image-turbo`); `size` is `WIDTHxHEIGHT` in multiples of 16, up to 4096 a side and 4
 megapixels (2048x2048, or 4096x1024; default 1024x1024); `n` makes up to 8, with seeds counting up from `seed`.
-Beyond OpenAI's: `seed`, `steps` (default 20, 8 for z-image-turbo; at most 100)
-and `cfg_scale` (4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for z-image-turbo). Images come back as `b64_json` PNGs; the
+Beyond OpenAI's: `seed`, `steps` (default 20, 8 for the two Turbos; at most 100)
+and `cfg_scale` (4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for z-image-turbo and ernie-image-turbo). Images come back as `b64_json` PNGs; the
 server keeps no files, so `response_format: "url"` is refused.
 
 ### Speech and transcription

@@ -80,7 +80,7 @@ Fornax is early. Everything below runs from Java on Linux with an AMD Radeon 806
 
 | Model | Result |
 |---|---|
-| Qwen3 4B Instruct (Q4_K_M) | ~75 tokens/s, streamed through a Java callback: as fast as llama.cpp's own `llama-bench` |
+| Qwen3 4B Instruct (Q4_K_M) | ~70 tokens/s, streamed through a Java callback: within 3% of llama.cpp's own `llama-bench` |
 | Qwen3-Embedding 0.6B (Q8_0) | ~420 embeddings/s (20-token passages, 256 to a batch), matching `llama-embedding`'s vectors (cosine 1.000000) |
 | ACE-Step 1.5 XL turbo | a 3 min 20 s song in 57 s |
 | ACE-Step 1.5 turbo | a 60 s song in ~15 s |
@@ -100,9 +100,9 @@ You choose a GPU backend when you build the native libraries; the Java code is t
 | Backend | GPUs | State |
 |---|---|---|
 | Vulkan | AMD, Intel, NVIDIA | what Fornax is tested on |
-| HIP (ROCm) | AMD | passes the test suite on the 8060S (one rerank score drifts: [#80](https://github.com/liberation-data/fornax/issues/80)); runs LTX video faster than Vulkan |
+| HIP (ROCm) | AMD | passes the test suite nightly on the 8060S; runs LTX video faster than Vulkan |
 | CUDA | NVIDIA | builds from the same script; not tested yet |
-| Metal | Apple silicon | passes the test suite on an M2 Max; songs and video not run yet |
+| Metal | Apple silicon | passes the test suite nightly on an M2 Max; songs and video not run yet |
 | CPU | any | no GPU; slow, but useful to check a setup |
 
 [Choosing a GPU backend](/docs/guides/gpu-backends/) covers each one and the settings that matter. Reports and fixes
@@ -113,7 +113,7 @@ for the untested ones are welcome.
 <CardGrid>
     <LinkCard title="Getting started" description="Build the engines, fetch weights and run the demo." href="/docs/getting-started/" />
     <LinkCard title="Language models" description="Chat, streaming, JSON schemas and tool calls." href="/docs/guides/language-models/" />
-    <LinkCard title="Images" description="FLUX.2 [klein], Qwen-Image and Z-Image." href="/docs/guides/images/" />
+    <LinkCard title="Images" description="FLUX.2 [klein], Qwen-Image, Z-Image and ERNIE-Image." href="/docs/guides/images/" />
     <LinkCard title="Troubleshooting" description="What the engines do that surprises people, and how to debug a model that looks wrong." href="/docs/troubleshooting/" />
 </CardGrid>
 

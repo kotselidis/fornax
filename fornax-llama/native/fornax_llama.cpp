@@ -39,6 +39,8 @@ struct fornax_llama_slot {
     llama_token next = LLAMA_TOKEN_NULL;            // sampled, to decode in the next step
     int pos = 0, generated = 0, max_tokens = -1, i_batch = -1, n_adding = 0;
     std::string raw, sent_content, text;            // text: a raw prompt's output
+    std::string sent_reasoning;                     // with stream_reasoning: the reasoning handed on so far
+    bool stream_reasoning = false;
 };
 
 struct fornax_llama {
@@ -284,19 +286,6 @@ int eval_chunks(fornax_llama * h, const mtmd_input_chunks * chunks, int * out_po
     return 0;
 }
 
-// Messages formatted with the model's built-in chat template (fornax_llama_chat's), ending with the assistant's turn.
-int template_prompt(fornax_llama * h, const char ** roles, const char ** contents, int n_messages, std::string & out) {
-    std::vector<llama_chat_message> msgs(n_messages);
-    for (int i = 0; i < n_messages; i++) msgs[i] = {roles[i], contents[i]};
-    const char * tmpl = llama_model_chat_template(h->model, nullptr);
-    int need = llama_chat_apply_template(tmpl, msgs.data(), n_messages, true, nullptr, 0);
-    if (need < 0) return fail("failed to apply the chat template", 5);
-    std::vector<char> buf(need + 1);
-    llama_chat_apply_template(tmpl, msgs.data(), n_messages, true, buf.data(), (int) buf.size());
-    out.assign(buf.data(), need);
-    return 0;
-}
-
 // The template inputs of an OpenAI-style chat request: messages, tools, tool choice, thinking, a JSON schema, and
 // variables for the template: chat_template_kwargs as llama-server takes them, and reasoning_effort (gpt-oss's
 // low, medium or high), which is one of them.
@@ -348,17 +337,27 @@ std::vector<llama_token> chat_tokens(const llama_vocab * vocab, const common_cha
     return prompt;
 }
 
+// Marks a streamed piece of reasoning (with "stream_reasoning": true) apart from the reply's content: a byte no text has.
+const char REASONING_MARK = '\x01';
+
 // Feeds a generated token to the session and hands new message content (or "", when there is none: reasoning, a
-// tool call) to emit, which returns non-zero to stop. True when the generation should stop: emit asked to, or the
-// text ends with one of the template's extra stops.
+// tool call) to emit, which returns non-zero to stop; with sent_reasoning, new reasoning too, after REASONING_MARK.
+// True when the generation should stop: emit asked to, or the text ends with one of the template's extra stops.
 template <class Emit>
 bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_token tok, std::string & raw,
-               std::string & sent_content, Emit emit) {
+               std::string & sent_content, std::string * sent_reasoning, Emit emit) {
     std::string piece = common_token_to_piece(vocab, tok, true);
     raw += piece;
     common_chat_input chunk;
     chunk.append(piece, tok);
     const common_chat_msg & m = session.feed(chunk);
+    // with stream_reasoning, the reasoning goes too, each piece marked by a leading REASONING_MARK byte
+    if (sent_reasoning && m.reasoning_content.size() > sent_reasoning->size()
+            && m.reasoning_content.compare(0, sent_reasoning->size(), *sent_reasoning) == 0) {
+        std::string delta = REASONING_MARK + m.reasoning_content.substr(sent_reasoning->size());
+        *sent_reasoning = m.reasoning_content;
+        if (emit(delta.c_str()) != 0) return true;
+    }
     if (m.content.size() > sent_content.size() && m.content.compare(0, sent_content.size(), sent_content) == 0) {
         std::string delta = m.content.substr(sent_content.size());
         sent_content = m.content;
@@ -423,7 +422,8 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
 
         const int max_tokens = req.value("max_tokens", -1);
         llama_memory_clear(llama_get_memory(h->ctx), true);
-        std::string finish = "stop", raw, sent_content;
+        std::string finish = "stop", raw, sent_content, sent_reasoning;
+        std::string * reasoning = req.value("stream_reasoning", false) ? &sent_reasoning : nullptr;
         int pos = 0, generated = 0, cells = 0;  // cells: of the context used (more than pos after an M-RoPE image)
         std::vector<llama_token> cur = prompt;  // empty when the prompt went in with its media
         if (with_media) {
@@ -448,7 +448,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             if (llama_vocab_is_eog(h->vocab, tok)) break;
             generated++;
             // an empty piece (no new content: reasoning, a tool call) still lets the caller stop
-            if (chat_feed(h->vocab, session, tok, raw, sent_content, [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
+            if (chat_feed(h->vocab, session, tok, raw, sent_content, reasoning, [&](const char * p) { return cb ? cb(p, user) : 0; })) break;
             cur.assign(1, tok);
         }
         common_sampler_free(smpl);
@@ -703,15 +703,6 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
     return rc;
 }
 
-int fornax_llama_chat(fornax_llama * h, const char ** roles, const char ** contents, int n_messages,
-                    int max_tokens, float temperature, float top_p, float min_p, uint32_t seed,
-                    fornax_llama_token_cb cb, void * user, char ** out_text, int * out_n_prompt, int * out_n_generated) {
-    std::string prompt;
-    if (int rc = template_prompt(h, roles, contents, n_messages, prompt); rc != 0) return rc;
-    return fornax_llama_complete(h, prompt.c_str(), max_tokens, temperature, top_p, min_p, seed, cb, user, out_text,
-                               out_n_prompt, out_n_generated);
-}
-
 int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_llama_token_cb cb, void * user,
                          char ** out_response_json) {
     return chat_json_impl(h, request_json, {}, {}, cb, user, out_response_json);
@@ -750,45 +741,6 @@ int fornax_llama_supports_audio(fornax_llama * h) { return h->mctx && mtmd_suppo
 int fornax_llama_audio_sample_rate(fornax_llama * h) { return h->mctx ? mtmd_get_audio_sample_rate(h->mctx) : -1; }
 
 const char * fornax_llama_media_marker(void) { return mtmd_default_marker(); }
-
-int fornax_llama_chat_images(fornax_llama * h, const char ** roles, const char ** contents, const int * image_counts,
-                           int n_messages, const unsigned char ** rgb, const uint32_t * widths, const uint32_t * heights,
-                           int n_images, int max_tokens, float temperature, float top_p, float min_p, uint32_t seed,
-                           fornax_llama_token_cb cb, void * user, char ** out_text, int * out_n_prompt, int * out_n_generated) {
-    *out_text = nullptr;
-    char * res = nullptr;
-    int rc;
-    try {
-        auto bmps = rgb_bitmaps(rgb, widths, heights, n_images);
-        common_json msgs = common_json::array();
-        int next = 0;
-        for (int i = 0; i < n_messages; i++) {
-            int k = image_counts ? image_counts[i] : 0;
-            if (k <= 0) { msgs.push_back({{"role", roles[i]}, {"content", contents[i]}}); continue; }
-            common_json parts = common_json::array();
-            for (int j = 0; j < k; j++) parts.push_back({{"type", "image"}, {"index", next++}});
-            if (contents[i] && *contents[i]) parts.push_back({{"type", "text"}, {"text", contents[i]}});
-            msgs.push_back({{"role", roles[i]}, {"content", parts}});
-        }
-        if (next != n_images) return fail(std::to_string(n_images) + " images given, messages use " + std::to_string(next), 11);
-        // the same sampling as fornax_llama_chat: no top-k; temperature <= 0 is greedy
-        common_json req = {{"messages", msgs}, {"max_tokens", max_tokens}, {"temperature", temperature > 0 ? temperature : 0.0f},
-                           {"top_p", top_p}, {"min_p", min_p}, {"top_k", 0},
-                           {"seed", seed == 0xFFFFFFFFu ? (int64_t) -1 : (int64_t) seed}};
-        rc = chat_json_impl(h, req.dump().c_str(), raw(bmps), {}, cb, user, &res);
-        if (rc != 0) return rc;
-        std::string json(res);
-        free(res);
-        common_json out = common_json::parse(json);
-        const auto & content = out.at("message").at("content");
-        *out_text = dup(content.is_string() ? content.get<std::string>() : "");
-        if (out_n_prompt) *out_n_prompt = out.at("usage").at("prompt_tokens").get<int>();
-        if (out_n_generated) *out_n_generated = out.at("usage").at("completion_tokens").get<int>();
-        return 0;
-    } catch (const std::exception & e) {
-        return fail(std::string("chat: ") + e.what(), 7);
-    }
-}
 
 int fornax_llama_complete_images(fornax_llama * h, const char * prompt, const unsigned char ** rgb, const uint32_t * widths,
                                const uint32_t * heights, int n_images, int max_tokens, float temperature, float top_p,
@@ -980,6 +932,7 @@ int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int
         s.session = std::make_unique<common_chat_session>(h->tmpls.get(), h->vocab, chat_inputs(req));
         s.prompt = chat_tokens(h->vocab, *s.session);
         s.max_tokens = req.value("max_tokens", -1);  // before the sampler, which nothing frees if this throws
+        s.stream_reasoning = req.value("stream_reasoning", false);
         common_params_sampling sp = chat_sampling(req, *s.session);
         s.chat_smpl = common_sampler_init(h->model, sp);
         if (!s.chat_smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
@@ -1006,14 +959,6 @@ int fornax_llama_batch_add_raw(fornax_llama * h, const char * prompt, int max_to
     if (int rc = start_slot(h, seq, std::move(s)); rc != 0) return rc;
     *out_seq = seq;
     return 0;
-}
-
-int fornax_llama_batch_add_chat(fornax_llama * h, const char ** roles, const char ** contents, int n_messages,
-                                int max_tokens, float temperature, float top_p, float min_p, uint32_t seed, int * out_seq) {
-    *out_seq = -1;
-    std::string prompt;
-    if (int rc = template_prompt(h, roles, contents, n_messages, prompt); rc != 0) return rc;
-    return fornax_llama_batch_add_raw(h, prompt.c_str(), max_tokens, temperature, top_p, min_p, seed, out_seq);
 }
 
 void fornax_llama_batch_cancel(fornax_llama * h, int seq) {
@@ -1098,7 +1043,7 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
             auto emit = [&](const char * p) { return on_piece ? on_piece(i, p, user) : 0; };
             bool stop;
             if (s.session) {
-                stop = chat_feed(h->vocab, *s.session, tok, s.raw, s.sent_content, emit);
+                stop = chat_feed(h->vocab, *s.session, tok, s.raw, s.sent_content, s.stream_reasoning ? &s.sent_reasoning : nullptr, emit);
             } else {
                 std::string piece = common_token_to_piece(h->vocab, tok, true);
                 s.text += piece;

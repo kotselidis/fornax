@@ -31,9 +31,10 @@ Package `org.liberationdata.fornax`. The engine modules depend on it.
 | `ModelPool` | keeps models loaded within a memory budget: `acquire(key, sizeBytes, loader)` returns a `Lease`; `unload`, `unloadAll`, `entries`, `loadedBytes`, `sizeOf(Path...)`. See [ModelPool and memory](/docs/guides/model-pool/) |
 | `ModelPool.Lease<M>` | a borrowed model: `model()`; `close()` gives it back |
 | `ModelPool.Entry` | a snapshot of one pooled model: `key`, `sizeBytes`, `loaded`, `inUse`, `lastUsed` |
-| `Audio` | stereo float PCM in [-1, 1]: `left`, `right`, `sampleRate`, `seconds()`, `writeWav(File)` (16-bit), `readWav(File)`, `ofMono`, `mono()`, `resample(rate)` |
+| `Audio` | stereo float PCM in [-1, 1]: `left`, `right`, `sampleRate`, `seconds()`, `writeWav(File)` (16-bit), `readWav(File)`, `ofMono`, `mono()`, `resample(rate)`, `section(start, seconds)`, `splitAtPauses(maxSeconds)` (pieces cut where it's quietest, for a model with a fixed context) |
 | `NativeLibrary` | finds and binds a native library, and sets the engines' tunables before the first one loads. You won't usually call it |
 | `ModelThread` | what each model uses to run its calls one at a time, on the caller's thread or its own, and to cancel and close them. You won't usually call it |
+| `SingleModelEngine` | binds any native library that follows `native/fornax_engine.h` (ACE-Step, YuE2, Demucs) by its prefix: `open(library, prefix, configJson, threadName)`, `info()`, `run`, `runAsync`, `cancel()`, `close()`; `Output` (`json`, `planes`, `sampleRate`, `audio(first)`). For engine bindings |
 | `Call` | one call into an engine: its stop flag and the first exception a callback threw. For engine bindings |
 | `StreamOverflowException` | what a streaming subscriber gets when it falls a whole buffer behind, and the generation stops |
 | `Vectors` | search over embeddings in memory: `topK(query, vectors, k)` (by cosine), `cosine`, `dot`, `normalize`, `rank(scores)`. See [Embeddings and reranking](/docs/guides/embeddings/) |
@@ -67,7 +68,7 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 | `LlamaModel.Weights` | the models Fornax knows by name: `QWEN3_4B`, `QWEN3_VL_4B`, `PADDLEOCR_VL`, `MEDGEMMA_4B`, `OCRIA_1`, `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B`, `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B`; `named(...)`, `vision()`, `audio()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
 | `Json` | just enough JSON to read `chatJson` replies: `parse`, `get(doc, path...)`, `quote` |
 | `LlamaModel.Options` | `maxTokens`, `temperature`, `topP`, `minP`, `seed`, `thinking`; `DEFAULT`, `withSeed`, `withMaxTokens`, `withTemperature`, `withThinking` |
-| `LlamaModel.Result` | `text`, `promptTokens`, `generatedTokens` |
+| `LlamaModel.Result` | `text` (the answer alone), `promptTokens`, `generatedTokens`, `reasoning` (the model's reasoning, apart from the answer; empty when none) |
 
 ## fornax-tts
 

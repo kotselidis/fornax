@@ -3,6 +3,7 @@ package org.liberationdata.fornax.jitllm;
 import org.liberationdata.fornax.Call;
 import org.liberationdata.fornax.Isolation;
 import org.liberationdata.fornax.ModelThread;
+import org.liberationdata.fornax.Wire;
 import org.liberationdata.fornax.Worker;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -54,6 +55,7 @@ public final class JitLlmModel implements AutoCloseable {
     private final Worker.Instance remote;    // in a worker, or null
     private final Worker worker;
     private final int embeddingSize;
+    private final boolean opensInside;       // replies start inside a think block their prompt opened
 
     /** A chat model with 8192 tokens of context. */
     public JitLlmModel(String ggufPath) { this(ggufPath, 8192, Mode.CHAT); }
@@ -103,7 +105,9 @@ public final class JitLlmModel implements AutoCloseable {
             Worker.Instance r;
             try {
                 r = worker.open(JitLlmService.class.getName(), JitLlmService.config(ggufPath, contextSize, mode));
-                embeddingSize = mode == Mode.EMBED ? JitLlmService.decodeInt(r.invoke("info", null)) : 0;
+                Wire.In info = new Wire.In(r.invoke("info", null));
+                embeddingSize = info.integer();
+                opensInside = info.bool();
             } catch (RuntimeException e) {
                 if (ownsWorker) worker.close();
                 throw e;
@@ -122,8 +126,12 @@ public final class JitLlmModel implements AutoCloseable {
         Engine e = new Engine(Path.of(ggufPath), contextSize, mode == Mode.EMBED);
         this.local = e;
         embeddingSize = e.embeddingSize();
+        opensInside = e.opensInside();
         thread = new ModelThread(name, e::close, e::cancel, null);
     }
+
+    /** Whether a reply starts inside a think block its prompt opened (DeepSeek-R1 distills). */
+    boolean opensInside() { return opensInside; }
 
     /** Whether this model runs in a worker process. */
     public boolean isIsolated() { return remote != null; }
@@ -165,30 +173,49 @@ public final class JitLlmModel implements AutoCloseable {
     public Result chat(List<Message> messages, Options o) { return chat(messages, o, null); }
 
     /**
-     * Formats the messages with the model's chat template and generates. onPiece (optional) streams text as it is
-     * produced. Messages with images or audio are refused: jitllm runs language models only.
+     * Formats the messages with the model's chat template and generates. onPiece (optional) streams the answer as it
+     * is produced. Messages with images or audio are refused: jitllm runs language models only.
      */
     public Result chat(List<Message> messages, Options o, Consumer<String> onPiece) {
-        return thread.run(c -> chatOn(c, messages, o, onPiece));
+        return chat(messages, o, onPiece, null);
+    }
+
+    /**
+     * {@link #chat(List, Options, Consumer)}, with the model's reasoning (a {@code <think>} block) streamed apart to
+     * onReasoning (optional), as {@code LlamaModel}'s chat: the result's {@code text()} is the answer alone and its
+     * {@code reasoning()} the reasoning, empty when there is none.
+     */
+    public Result chat(List<Message> messages, Options o, Consumer<String> onPiece, Consumer<String> onReasoning) {
+        return thread.run(c -> chatOn(c, messages, o, onPiece, onReasoning));
     }
 
     public CompletableFuture<Result> chatAsync(List<Message> messages, Options o) {
-        return thread.submit(c -> chatOn(c, messages, o, null));
+        return thread.submit(c -> chatOn(c, messages, o, null, null));
     }
 
     public CompletableFuture<Result> chatAsync(List<Message> messages, Options o, Flow.Subscriber<? super String> pieces) {
-        return thread.submit((Call c, Consumer<String> sink) -> chatOn(c, messages, o, sink), pieces);
+        return thread.submit((Call c, Consumer<String> sink) -> chatOn(c, messages, o, sink, null), pieces);
     }
 
     public Flow.Publisher<String> chatStream(List<Message> messages, Options o) {
-        return thread.publisher((Call c, Consumer<String> sink) -> chatOn(c, messages, o, sink));
+        return thread.publisher((Call c, Consumer<String> sink) -> chatOn(c, messages, o, sink, null));
     }
 
-    Result chatOn(Call call, List<Message> messages, Options o, Consumer<String> onPiece) {
+    Result chatOn(Call call, List<Message> messages, Options o, Consumer<String> onPiece, Consumer<String> onReasoning) {
         requireMode(Mode.CHAT, "chat");
         requireText(messages);
-        if (remote != null)
-            return JitLlmService.decodeResult(remote(call, "chat", JitLlmService.chatArgs(messages, o, onPiece != null), onPiece));
+        // the engine streams the reply as generated; the answer and the reasoning are told apart here
+        ChatJson.Content pieces = onPiece == null && onReasoning == null ? null
+                : new ChatJson.Content(onPiece, onReasoning, opensInside);
+        Result raw = remote != null
+                ? JitLlmService.decodeResult(remote(call, "chat", JitLlmService.chatArgs(messages, o, pieces != null), pieces))
+                : local.chat(call, ChatJson.Request.of(messages, o), pieces).result();
+        if (pieces != null) pieces.finish();
+        return ChatJson.result(raw, opensInside);
+    }
+
+    /** A worker's chat: the reply as generated, think block and all, for its caller to split. */
+    Result rawChatOn(Call call, List<Message> messages, Options o, Consumer<String> onPiece) {
         return local.chat(call, ChatJson.Request.of(messages, o), onPiece).result();
     }
 
@@ -219,7 +246,7 @@ public final class JitLlmModel implements AutoCloseable {
         if (remote != null)
             return JitLlmService.decodeString(remote(call, "chatJson", JitLlmService.chatJsonArgs(requestJson, onContent != null), onContent));
         ChatJson.Request request = ChatJson.parse(requestJson);
-        ChatJson.Content content = onContent == null ? null : new ChatJson.Content(onContent, local.opensInside());
+        ChatJson.Content content = onContent == null ? null : new ChatJson.Content(onContent, null, opensInside);
         ChatJson.Reply reply = local.chat(call, request, content);
         if (content != null) content.finish();
         return ChatJson.response(reply);

@@ -250,6 +250,10 @@ private. The engines pin different ggml versions, so this is what lets several o
   by token.
 - `stems.cpp` has a C ABI of size-tagged structs in a function table, so `fornax-demucs` binds a small C layer
   (`fornax-demucs/native`) over it: planar audio in, planar stems out.
+- Those three are single-model engines, and their C layers follow one contract (`native/fornax_engine.h`: open, run,
+  cancel, close; JSON in, JSON and planar audio out), which one Java class, `SingleModelEngine`, binds for all of them.
+  A new one is its C layer over the engine, a `build.sh` function and a typed Java class
+  ([engine notes](docs/engine-notes.md#single-model-engines-one-contract)).
 
 Engine quirks and how to debug them: [docs/engine-notes.md](docs/engine-notes.md).
 
@@ -354,8 +358,8 @@ fornax list                 # every alias, what is downloaded, and other GGUF mo
 ```
 
 The aliases are Fornax's model catalogue (`ModelCatalog`): `qwen3-0.6b`, `qwen3-4b`, `qwen3-vl-4b`, `paddleocr-vl`,
-`medgemma-4b`, `ocria-1`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`, `flux2-klein`,
-`qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
+`medgemma-4b`, `ocria-1`, `kokoro`, `zonos3-mini`, `voxcpm2`, `whisper-large-v3-turbo`, `whisper-base.en`,
+`qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`,
 `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled` and `ltx-2.5-dev`.
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
 
@@ -402,6 +406,7 @@ fornax image flux2-klein "a brick kiln at dusk"   # -> image.png; --width --heig
 fornax song ace-step-turbo "acoustic folk, warm vocal" --lyrics words.txt --seconds 60   # -> song.wav
 fornax speak "Hello from Fornax"                  # kokoro -> speech.wav; --voice, --list-voices
 fornax transcribe speech.wav                      # whisper-base.en; --words for each word's times
+fornax transcribe speech.wav --model qwen3-asr-0.6b   # text only, about twice Whisper large-v3-turbo's speed
 fornax see qwen3-vl-4b image.png "What is by the door?"
 fornax server -m qwen3-4b                         # an OpenAI-compatible API at http://127.0.0.1:54154/v1
 fornax test flux2-klein                           # load, generate a little, report speed
@@ -410,8 +415,8 @@ fornax info                                       # Java, native libraries, cach
 
 Every command that runs a model downloads it first if it isn't in the cache yet, as `fornax pull` would. `image`, `song`
 and `speak` write to `--out` (else `image.png`, `song.wav` or `speech.wav` here, numbered rather than overwrite one).
-A reasoning model's `<think>` blocks (Qwen3's) are hidden in `fornax chat`; `--think` shows them, `--no-think` skips
-the reasoning where the model's template allows. A gated repo
+A reasoning model's reasoning (Qwen3's `<think>` blocks, gpt-oss's analysis) is kept out of the answer in `fornax
+chat`; `--think` shows it, `--no-think` skips the reasoning where the model's template allows. A gated repo
 (LTX-2.5) needs its terms accepted on huggingface.co and `HF_TOKEN` (or `hf auth login`); the error says so.
 
 **Installing it.** Fornax Studio installs `fornax` onto your `PATH` from its menu, **Install fornax command**, using

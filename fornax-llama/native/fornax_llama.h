@@ -16,13 +16,6 @@ const char * fornax_llama_last_error(void);
 // n_gpu_layers: -1 = all. n_ctx: 0 = model default.
 fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx);
 
-// Formats messages with the model's chat template, then generates. Each call starts from a fresh context.
-// roles[i] is "system", "user" or "assistant". *out_text is malloc'd; free it with fornax_llama_free.
-// seed: 0xFFFFFFFF = random. temperature <= 0 = greedy.
-int fornax_llama_chat(fornax_llama * h, const char ** roles, const char ** contents, int n_messages,
-                    int max_tokens, float temperature, float top_p, float min_p, uint32_t seed,
-                    fornax_llama_token_cb cb, void * user, char ** out_text, int * out_n_prompt, int * out_n_generated);
-
 // Raw completion of an already-formatted prompt.
 int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens, float temperature, float top_p,
                         float min_p, uint32_t seed, fornax_llama_token_cb cb, void * user, char ** out_text,
@@ -31,12 +24,14 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // OpenAI-style chat with tool calling, through llama.cpp's chat templates and parsers (as llama-server does).
 // request_json: {"messages": [...], "tools": [...], "tool_choice": "auto|required|none", "parallel_tool_calls": bool,
 //                "max_tokens": n, "temperature": t, "top_p": p, "min_p": p, "top_k": k, "seed": s, "enable_thinking": bool,
-//                "json_schema": {...}, "chat_template_kwargs": {...}, "reasoning_effort": "low|medium|high"}
+//                "json_schema": {...}, "chat_template_kwargs": {...}, "reasoning_effort": "low|medium|high",
+//                "stream_reasoning": bool}
 // messages and tools use OpenAI's chat completions format.
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
 //                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens"}}
 // cb (optional) receives each new piece of the message's content as it's parsed, and an empty piece for each token that
-// adds no content (reasoning, a tool call), so that returning non-zero can stop those too. Free the response with
+// adds no content (reasoning, a tool call), so that returning non-zero can stop those too. With "stream_reasoning": true
+// it also receives each new piece of the reasoning, marked by a leading 0x01 byte. Free the response with
 // fornax_llama_free.
 int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_llama_token_cb cb, void * user,
                          char ** out_response_json);
@@ -55,13 +50,6 @@ int fornax_llama_supports_vision(fornax_llama * h);
 
 // The marker fornax_llama_complete_images replaces with an image (llama.cpp's mtmd_default_marker()).
 const char * fornax_llama_media_marker(void);
-
-// fornax_llama_chat with images: message i carries the next image_counts[i] images (in order), placed before its text.
-// The chat is formatted with the model's own (Jinja) chat template, as fornax_llama_chat_json does.
-int fornax_llama_chat_images(fornax_llama * h, const char ** roles, const char ** contents, const int * image_counts,
-                           int n_messages, const unsigned char ** rgb, const uint32_t * widths, const uint32_t * heights,
-                           int n_images, int max_tokens, float temperature, float top_p, float min_p, uint32_t seed,
-                           fornax_llama_token_cb cb, void * user, char ** out_text, int * out_n_prompt, int * out_n_generated);
 
 // fornax_llama_complete with images: the prompt holds fornax_llama_media_marker() once for each image, in order.
 // out_n_prompt counts the image tokens too.
@@ -101,7 +89,7 @@ int fornax_llama_chat_json_media(fornax_llama * h, const char * request_json, co
 // --- Embeddings and reranking (pooled output, as llama-embedding and llama-server's /embedding and /rerank) ---
 //
 // A pooled handle runs the model with llama.cpp's embeddings output and the pooling type its GGUF sets (mean, cls,
-// last; rank for a reranker), and takes only the calls below: fornax_llama_chat and the rest fail on it. Several inputs
+// last; rank for a reranker), and takes only the calls below: fornax_llama_chat_json and the rest fail on it. Several inputs
 // go in one batch, each as its own sequence; one input may be up to n_ctx tokens. cb (optional) is called with an
 // empty piece after each batch; returning non-zero stops the call, which then fails with "cancelled" (rc 13).
 
@@ -147,9 +135,6 @@ int fornax_llama_n_ctx_slot(fornax_llama * h);    // a slot's context (the whole
 int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int * out_seq);  // as fornax_llama_chat_json; no images
 int fornax_llama_batch_add_raw(fornax_llama * h, const char * prompt, int max_tokens, float temperature, float top_p,
                                float min_p, uint32_t seed, int * out_seq);               // as fornax_llama_complete
-int fornax_llama_batch_add_chat(fornax_llama * h, const char ** roles, const char ** contents, int n_messages,
-                                int max_tokens, float temperature, float top_p, float min_p, uint32_t seed,
-                                int * out_seq);                                          // as fornax_llama_chat
 // Ends a request at the next step, with what it has generated.
 void fornax_llama_batch_cancel(fornax_llama * h, int seq);
 // One step for every busy slot. Returns how many are still busy, or minus an error code when the decode failed

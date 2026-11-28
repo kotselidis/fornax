@@ -41,6 +41,18 @@ class JitLlmModelGpuTest {
             assertEquals("length", Json.get(doc, "finish_reason"));
             assertEquals(8L, Json.get(doc, "usage", "completion_tokens"));
             assertFalse(((String) Json.get(doc, "message", "content")).isBlank());
+
+            // a stop sequence ends the generation there: nothing of it or after it is streamed or returned
+            StringBuilder upTo = new StringBuilder();
+            Object stopped = Json.parse(llm.chatJson("""
+                    {"messages": [{"role": "user", "content": "Count from 1 to 20, separated by spaces. Only the numbers."}],
+                     "max_tokens": 120, "temperature": 0, "stop": [" 5"]}""", upTo::append));
+            System.out.println("stop: " + stopped + " streamed: " + upTo);
+            String content = (String) Json.get(stopped, "message", "content");
+            assertEquals("stop", Json.get(stopped, "finish_reason"));
+            assertTrue(content.contains("4") && !content.contains("5") && !content.contains("6"), content);
+            assertEquals(content, upTo.toString());
+            assertTrue((Long) Json.get(stopped, "usage", "completion_tokens") < 30, stopped.toString());
         }
     }
 
@@ -86,6 +98,18 @@ class JitLlmModelGpuTest {
             assertTrue(((Long) Json.get(off, "usage", "completion_tokens")) < ((Long) Json.get(on, "usage", "completion_tokens")));
             assertTrue(((String) Json.get(off, "message", "content")).contains("51"), off.toString());
             assertFalse(((String) Json.get(onAgain, "message", "reasoning_content")).isBlank());
+
+            // chat(), as LlamaModel's: the answer alone in text(), the reasoning apart, streamed and returned
+            StringBuilder answer = new StringBuilder(), thought = new StringBuilder();
+            var r = llm.chat(java.util.List.of(org.liberationdata.fornax.llama.LlamaModel.Message.user("What is 17*3?")),
+                    org.liberationdata.fornax.llama.LlamaModel.Options.DEFAULT.withTemperature(0).withMaxTokens(1500),
+                    answer::append, thought::append);
+            System.out.println("chat: " + r);
+            assertFalse(r.reasoning().isBlank(), r.toString());
+            assertFalse(r.text().contains("<think>") || r.text().contains("</think>"), r.text());
+            assertTrue(r.text().contains("51"), r.text());
+            assertEquals(r.text(), answer.toString().strip());
+            assertEquals(r.reasoning(), thought.toString().strip());
         }
     }
 

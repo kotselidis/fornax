@@ -33,11 +33,12 @@ public final class JitLlmService implements WorkerService {
     @Override public byte[] call(String method, byte[] args, Call call, Consumer<byte[]> events) {
         Wire.In in = new Wire.In(args == null ? new byte[0] : args);
         return switch (method) {
-            case "info" -> new Wire.Out().integer(model.mode() == Mode.EMBED ? model.embeddingSize() : 0).toBytes();
+            case "info" -> new Wire.Out().integer(model.mode() == Mode.EMBED ? model.embeddingSize() : 0)
+                    .bool(model.opensInside()).toBytes();
             case "chat" -> {
                 List<Message> messages = messages(in);
                 Options o = options(in);
-                yield result(model.chatOn(call, messages, o, in.bool() ? pieces(events) : null));
+                yield result(model.rawChatOn(call, messages, o, in.bool() ? pieces(events) : null));
             }
             case "chatJson" -> {
                 String request = in.string();

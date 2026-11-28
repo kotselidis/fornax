@@ -128,22 +128,37 @@ final class ChatJson {
     }
 
     /**
-     * Streams what {@link #response} puts in {@code content}, as llama.cpp streams only the content: the reasoning
-     * (a leading {@code <think>} block, or with {@code opensInside} everything up to the first {@code </think>}) is
-     * held back, the rest passes as it comes. Only the first characters of an ordinary reply wait, until they show it
-     * doesn't start with {@code <think>}. {@link #finish} lets out a start still waiting once the reply is complete.
+     * A chat's {@link Result} as {@code LlamaModel}'s chat gives it: {@code text()} the answer alone, {@code reasoning()}
+     * the reasoning (see {@link #splitThinking}), empty when there is none.
+     */
+    static Result result(Result raw, boolean opensInside) {
+        String[] parts = splitThinking(raw.text(), opensInside);
+        return new Result(parts[1], raw.promptTokens(), raw.generatedTokens(), parts[0] == null ? "" : parts[0]);
+    }
+
+    /**
+     * Splits a reply as it is generated as {@link #splitThinking} splits it complete: the reasoning (a leading
+     * {@code <think>} block, or with {@code opensInside} everything up to the first {@code </think>}) to
+     * {@code reasoning}, or dropped when that is null, as llama.cpp streams only the content; the rest to {@code out}
+     * as it comes. Only the first characters of an ordinary reply wait, until they show it doesn't start with
+     * {@code <think>}, and in the reasoning only what could be the start of its {@code </think>}. {@link #finish} lets
+     * out what is still waiting once the reply is complete.
      */
     static final class Content implements Consumer<String> {
         private enum State { START, THINKING, CONTENT }
 
-        private final Consumer<String> out;
+        private final Consumer<String> out;         // the content, or null
+        private final Consumer<String> reasoning;   // the reasoning, or null
         private final StringBuilder held = new StringBuilder();
         private State state;
-        private int scanned;     // THINKING: how much of held has been searched for </think>
-        private boolean trim;    // after a </think>: whitespace before the content is dropped
+        private boolean trim;                       // after a </think>: whitespace before the content is dropped
+        private boolean trimReasoning = true;       // whitespace before the reasoning is dropped
 
-        Content(Consumer<String> out, boolean opensInside) {
+        Content(Consumer<String> out, boolean opensInside) { this(out, null, opensInside); }
+
+        Content(Consumer<String> out, Consumer<String> reasoning, boolean opensInside) {
             this.out = out;
+            this.reasoning = reasoning;
             this.state = opensInside ? State.THINKING : State.START;
         }
 
@@ -168,20 +183,50 @@ final class ChatJson {
             }
         }
 
-        /** The reply is complete: a start still waiting was content after all; reasoning never closed is dropped. */
+        /**
+         * The reply is complete: a start still waiting was content after all; reasoning never closed ends with what
+         * was held back of it.
+         */
         void finish() {
             if (state == State.START) release();
+            else if (state == State.THINKING) {
+                think(held.toString());
+                held.setLength(0);
+            }
         }
 
-        /** Looks for </think> only in what wasn't searched yet (and the few characters a tag could straddle). */
+        /** Passes on the reasoning up to a </think>, holding back only what could be the start of one. */
         private void scanThinking() {
-            int end = held.indexOf(CLOSE, Math.max(0, scanned - CLOSE.length() + 1));
-            if (end < 0) { scanned = held.length(); return; }
+            int end = held.indexOf(CLOSE);
+            if (end < 0) {
+                int keep = partialClose();
+                think(held.substring(0, held.length() - keep));
+                held.delete(0, held.length() - keep);
+                return;
+            }
+            think(held.substring(0, end));
             String rest = held.substring(end + CLOSE.length());
             held.setLength(0);
             state = State.CONTENT;
             trim = true;
             emit(rest);
+        }
+
+        /** How much of the end of held could be the start of a </think>. */
+        private int partialClose() {
+            for (int k = Math.min(held.length(), CLOSE.length() - 1); k > 0; k--)
+                if (CLOSE.startsWith(held.substring(held.length() - k))) return k;
+            return 0;
+        }
+
+        private void think(String piece) {
+            if (reasoning == null) return;
+            if (trimReasoning) {
+                piece = piece.stripLeading();
+                if (piece.isEmpty()) return;
+                trimReasoning = false;
+            }
+            if (!piece.isEmpty()) reasoning.accept(piece);
         }
 
         private void emit(String piece) {
@@ -190,14 +235,14 @@ final class ChatJson {
                 if (piece.isEmpty()) return;
                 trim = false;
             }
-            out.accept(piece);
+            if (out != null && !piece.isEmpty()) out.accept(piece);
         }
 
         private void release() {
             state = State.CONTENT;
             String text = held.toString();
             held.setLength(0);
-            if (!text.isEmpty()) out.accept(text);
+            if (!text.isEmpty() && out != null) out.accept(text);
         }
     }
 

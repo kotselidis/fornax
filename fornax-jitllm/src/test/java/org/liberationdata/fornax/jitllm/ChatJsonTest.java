@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.llama.LlamaModel.Message;
 import org.liberationdata.fornax.llama.LlamaModel.Options;
+import org.liberationdata.fornax.llama.LlamaModel.Result;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -197,5 +198,34 @@ class ChatJsonTest {
         List<Message> hi = List.of(Message.user("hi"));
         assertEquals(Boolean.FALSE, ChatJson.Request.of(hi, Options.DEFAULT.withThinking(false)).thinking());
         assertNull(ChatJson.Request.of(hi, Options.DEFAULT).thinking());
+    }
+
+    /** chat()'s split, as LlamaModel's: the answer and the reasoning apart, streamed and complete alike. */
+    @Test void streamsTheReasoningApartFromTheAnswer() {
+        List<String> answer = new ArrayList<>(), thought = new ArrayList<>();
+        var c = new ChatJson.Content(answer::add, thought::add, false);
+        for (String p : List.of("<th", "ink>\n", "let me", " see</th", "ink>\n\n51", " ok")) c.accept(p);
+        c.finish();
+        assertEquals("let me see", String.join("", thought));
+        assertEquals("51 ok", String.join("", answer));
+        assertTrue(thought.stream().noneMatch(t -> t.contains("<")), "no part of </think> in the reasoning: " + thought);
+
+        List<String> inside = new ArrayList<>(), after = new ArrayList<>();
+        var d = new ChatJson.Content(after::add, inside::add, true);
+        for (String p : List.of("Okay,", " so </", "b> is bold", "</think>", "\n\nBold")) d.accept(p);
+        d.finish();
+        assertEquals("Okay, so </b> is bold", String.join("", inside));
+        assertEquals("Bold", String.join("", after));
+
+        List<String> unclosed = new ArrayList<>();
+        var e = new ChatJson.Content(null, unclosed::add, false);
+        e.accept("<think>still going</thi");
+        e.finish();
+        assertEquals("still going</thi", String.join("", unclosed));
+
+        var r = ChatJson.result(new Result("<think>\nhmm\n</think>\n\nAnswer", 3, 4), false);
+        assertEquals(new Result("Answer", 3, 4, "hmm"), r);
+        assertEquals(new Result("Plain", 3, 4, ""), ChatJson.result(new Result("Plain", 3, 4), false));
+        assertEquals(new Result("51", 3, 4, "Okay."), ChatJson.result(new Result("Okay.\n</think>\n\n51", 3, 4), true));
     }
 }

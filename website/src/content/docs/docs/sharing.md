@@ -261,16 +261,42 @@ MUST NOT ask again at every start.
    from a mirror the app chose;
 2. check the manifest's signature with [minisign](https://jedisct1.github.io/minisign/) against Fornax4j's public key,
    which the app pins in its own code;
-3. check the archive's SHA-256 against the signed manifest, and its own signature against the same key;
+3. check the archive's SHA-256 against the signed manifest;
 4. on any mismatch, refuse to install, delete what it downloaded, and tell the person which check failed.
 
 <a id="rule-3-6" href="#rule-3-6">**Rule 3.6**</a> A `SHA256SUMS` from the same release page shows the bytes arrived
 whole, not who made them: an app MUST NOT take it in place of the signature.
 
+Each archive also has its own `.minisig` beside it, for people who check a download by hand with the minisign command
+line tool. The docs zip and the docs in one file have no `.minisig` of their own: their lines in `SHA256SUMS`, which is
+signed, cover them.
+
 ### The release manifest
 
 Each release attaches a `manifest.json` and its `manifest.json.minisig`, signed with Fornax4j's key, and a stable
-URL always gives the latest one, so an installer never reads release pages. An example (the version, date, sizes and
+URL always gives the latest one, so an installer never reads release pages:
+`https://github.com/liberation-data/fornax4j/releases/latest/download/manifest.json` (and `manifest.json.minisig`
+beside it), which GitHub's own redirect sends to the latest release, never a pre-release. Releases after 0.4.9 have
+them. They are attached an hour or two after the release itself appears, after its upload to Maven Central, so for that
+while the URL may answer 404, or give the manifest before its `.minisig`: an installer takes either as no release to
+offer yet, and asks again later.
+
+Fornax4j's key, also in
+[`fornax4j-release.pub`](https://github.com/liberation-data/fornax4j/blob/main/fornax4j-release.pub) in the repository:
+
+```
+untrusted comment: minisign public key B65C5F3976113F2A
+RWQqPxF2OV9ctlwlyfWy16Pjj6AVjtQtmNb9ywEJl9t8q0cN8GE4h1ZU
+```
+
+Releases sign in minisign's legacy mode (`minisign -S -l`): each signature is Ed25519 over the file itself, algorithm
+`Ed`, so any Ed25519 library checks it, with no BLAKE2b (Java's own `Signature.getInstance("Ed25519")` does;
+fornax-api's checker is `org.fornax4j.api.internal.Minisign`). The manifest, `SHA256SUMS` and each archive are signed,
+and each trusted comment names the file and the version: `file:manifest.json version:0.4.10`.
+
+Today's archives are the `fornax-cli` zips that install.sh installs, keyed by the platform their names end in
+(`linux-x86_64-vulkan`, `macos-aarch64-metal`); `installedSize` is the zip's unzipped total. Until an older fornax-api
+reads the manifest, `minimumClient` is the release's own version. An example (the version, date, sizes and
 digests are made up):
 
 ```json
@@ -279,21 +305,21 @@ digests are made up):
   "version": "0.4.10",
   "line": "0.4",
   "released": "2027-01-08T10:00:00Z",
-  "minimumClient": "0.4.9",
+  "minimumClient": "0.4.10",
   "platforms": {
     "linux-x86_64-vulkan": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-linux-x86_64-vulkan.tar.gz",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-linux-x86_64-vulkan.zip",
       "size": 98500000,
       "installedSize": 214000000,
       "sha256": "9f2c...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-linux-x86_64-vulkan.tar.gz.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-linux-x86_64-vulkan.zip.minisig"
     },
     "macos-aarch64-metal": {
-      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-macos-aarch64-metal.tar.gz",
+      "url": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-macos-aarch64-metal.zip",
       "size": 83000000,
       "installedSize": 181000000,
       "sha256": "0b7e...64 hex digits",
-      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-server-0.4.10-macos-aarch64-metal.tar.gz.minisig"
+      "signature": "https://github.com/liberation-data/fornax4j/releases/download/v0.4.10/fornax-cli-0.4.10-macos-aarch64-metal.zip.minisig"
     }
   }
 }
@@ -331,7 +357,8 @@ digests are made up):
 ```
 
 <a id="rule-3-7" href="#rule-3-7">**Rule 3.7**</a> The sizes are in bytes, for the offer above. An installer MUST refuse
-a manifest whose `version` isn't the one it asked for, or whose platform entry it doesn't find.
+a manifest whose `version` isn't the version its signature's trusted comment names, or isn't the one it asked for (when
+it asked for one rather than the latest), or whose platform entry it doesn't find.
 
 ### Where it goes
 
